@@ -1,0 +1,13 @@
+# 資料與產出含人員姓名，不可 commit（公開 repo）
+*.xlsx
+*.xls
+*.csv
+*.pptx
+*.pdf
+output/
+data/
+# Python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
