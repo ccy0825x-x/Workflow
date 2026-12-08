@@ -39,6 +39,14 @@ class MonthReport:
     audit: Audit
     excluded_sites: pd.Series = field(default_factory=pd.Series)
     last_entry: pd.Timestamp | None = None
+    # 進階分析（insights.py）
+    weekday_12m: pd.Series = field(default_factory=pd.Series)
+    hourband_12m: pd.Series = field(default_factory=pd.Series)
+    lasa_rank_3m: pd.DataFrame = field(default_factory=pd.DataFrame)
+    candidates_12m: pd.DataFrame = field(default_factory=pd.DataFrame)
+    interventions: list = field(default_factory=list)
+    blank_cause_rate: float = 0.0
+    blank_cause_rate_prev: float | None = None
 
 
 def build_report(raw: pd.DataFrame, ym: str, cfg: dict) -> MonthReport:
@@ -82,7 +90,22 @@ def build_report(raw: pd.DataFrame, ym: str, cfg: dict) -> MonthReport:
 
     excl = raw[(raw["時間戳記"] >= start) & (raw["時間戳記"] < end)
                & ~raw["院區"].isin(cfg["site"]["include"])]
-    return MonthReport(
+
+    from . import insights as ins
+    last12 = hist[hist["時間戳記"] >= end - pd.DateOffset(months=12)]
+    last3 = hist[hist["時間戳記"] >= end - pd.DateOffset(months=3)]
+    ivs = [ins.intervention_effect(hist, iv, end, cfg.get("volumes") or None)
+           for iv in (cfg.get("interventions") or [])]
+    extra = dict(
+        weekday_12m=ins.weekday_counts(last12),
+        hourband_12m=ins.hour_band_counts(last12),
+        lasa_rank_3m=ins.lasa_ranking(last3, cfg).drop(columns="_key", errors="ignore"),
+        candidates_12m=ins.intervention_candidates(hist, cfg, end),
+        interventions=ivs,
+        blank_cause_rate=float((cur["疏失原因"] == "").mean()) if len(cur) else 0.0,
+        blank_cause_rate_prev=float((prev_rows["疏失原因"] == "").mean()) if len(prev_rows) else None,
+    )
+    return MonthReport(**extra,
         ym=ym, start=start, end=end, rows=cur, total=len(cur),
         prev_total=prev_total, avg_prev=avg_prev,
         by_type=by_type.reindex([t for t in type_order if t in by_type.index]

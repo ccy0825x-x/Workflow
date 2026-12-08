@@ -47,12 +47,13 @@ def load_workbook(xlsx: str | Path, cfg: dict) -> pd.DataFrame:
     """讀取匯出的 xlsx：表單即時工作表＋歸檔工作表，合併成一張表。"""
     src = cfg["source"]
     wanted = [src["live_sheet"], *src.get("archive_sheets", [])]
-    available = pd.ExcelFile(xlsx).sheet_names
+    xf = pd.ExcelFile(xlsx)
+    available = xf.sheet_names
     frames = []
     for name in wanted:
         if name not in available:
             continue
-        frames.append(normalize_sheet(pd.read_excel(xlsx, sheet_name=name), name))
+        frames.append(normalize_sheet(xf.parse(name), name))
     if not frames:
         raise ValueError(f"找不到任何指定工作表 {wanted}；檔內工作表：{available}")
     return pd.concat(frames, ignore_index=True)

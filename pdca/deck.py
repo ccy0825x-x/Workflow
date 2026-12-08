@@ -307,6 +307,89 @@ def build_deck(r: MonthReport, cfg: dict, out_path: str, show_staff: bool = True
         _text(s, Inches(0.6), Inches(1.8), Inches(12), Inches(0.5), "本月無品項錯誤。", size=16)
     _footer(s, foot)
 
+    # 7b 易混淆排名（近 3 月，雙向）＋介入標的候選（近 12 月） ------------------------
+    s = _header(prs, "易混淆藥品排名與介入標的",
+                "左：近 3 個月配對排名（A↔B 合併計算，標示雙向）｜右：近 12 個月重複 ≥2 次、尚未追蹤 → 介入候選")
+    rk = r.lasa_rank_3m.head(12)
+    if len(rk):
+        _table(s, Inches(0.6), Inches(1.55), Inches(7.4), rk[["配對", "次數", "雙向", "類型", "狀態"]],
+               col_w=[4.6, 0.8, 0.8, 0.9, 1.1], size=10.5, row_h=0.36)
+    _text(s, Inches(8.3), Inches(1.5), Inches(4.4), Inches(0.4), "介入標的候選", size=14, bold=True)
+    cand = r.candidates_12m
+    if len(cand):
+        _table(s, Inches(8.3), Inches(1.95), Inches(4.4), cand[["配對", "次數", "最近發生"]],
+               col_w=[3.0, 0.7, 1.3], size=10.5, row_h=0.36,
+               highlight=lambda i: RGBColor(0xFE, 0xF3, 0xC7) if i == 0 else None)
+        _text(s, Inches(8.3), Inches(2.05 + 0.36 * (len(cand) + 1)), Inches(4.4), Inches(1.6),
+              ["建議做法：選第 1 名，改藥盒標示／分櫃，於 config 的 interventions 填入介入日期，"
+               "之後每月自動產出介入前後比較。"], size=11.5, color=MUTED)
+    _footer(s, foot)
+
+    # 7c 時段分析 -------------------------------------------------------------
+    s = _header(prs, "錯誤登錄時段（近 12 個月）",
+                "依登錄時間；近似發現時間，不一定是調劑當下")
+    for j, (ser, lab) in enumerate([(r.weekday_12m, "星期"), (r.hourband_12m, "時段")]):
+        if ser.sum() == 0:
+            continue
+        cd = CategoryChartData()
+        cd.categories = list(ser.index)
+        cd.add_series("件數", [int(v) for v in ser.values])
+        x = Inches(0.6) + j * Inches(6.15)
+        ch = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, x, Inches(1.9), Inches(5.95),
+                                Inches(4.2), cd).chart
+        _style_chart(ch)
+        ch.plots[0].gap_width = 50
+        ch.plots[0].series[0].format.fill.solid()
+        ch.plots[0].series[0].format.fill.fore_color.rgb = ACCENT
+        ch.plots[0].has_data_labels = True
+        ch.plots[0].data_labels.font.size = Pt(11)
+        _text(s, x, Inches(1.45), Inches(5.9), Inches(0.4), f"依{lab}", size=14, bold=True)
+    wd = r.weekday_12m
+    if wd.sum():
+        mon_thu = wd.iloc[:4].sum() / wd.sum() * 100
+        hb = r.hourband_12m
+        _text(s, Inches(0.6), Inches(6.25), Inches(12.1), Inches(0.7),
+              f"最多：{wd.idxmax()}（{wd.max()} 件，{wd.max() / wd.sum() * 100:.0f}%）｜星期一至四占 {mon_thu:.0f}%｜"
+              f"時段最多 {hb.idxmax()}（{hb.max() / hb.sum() * 100:.0f}%）→ 可在尖峰時段加強覆核人力",
+              size=13)
+    _footer(s, foot)
+
+    # 7d 介入成效（有設定才產生） ------------------------------------------------
+    for iv in r.interventions:
+        s = _header(prs, f"介入成效：{iv['name']}",
+                    f"介入日 {iv['date']:%Y/%m/%d}｜配對：{' ↔ '.join(iv['pair'])}（雙向合併）")
+        mon = iv["monthly"]
+        cd = CategoryChartData()
+        cd.categories = [f"{p.year - 1911}/{p.month}" for p in mon.index]
+        cd.add_series("件數", [int(v) for v in mon.values])
+        ch = s.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(0.6), Inches(1.5), Inches(7.6),
+                                Inches(5.3), cd).chart
+        _style_chart(ch)
+        ch.plots[0].gap_width = 60
+        ser = ch.plots[0].series[0]
+        ip = iv["date"].to_period("M")
+        for k, p in enumerate(mon.index):
+            pt = ser.points[k]
+            pt.format.fill.solid()
+            pt.format.fill.fore_color.rgb = ACCENT if p >= ip else ACCENT2
+        ch.plots[0].has_data_labels = True
+        if iv["rate_before"] is not None:
+            cards = [("每十萬次（前）", f"{iv['rate_before']:.2f}"), ("每十萬次（後）", f"{iv['rate_after']:.2f}"),
+                     ("變化", _pct(iv["rate_after"], iv["rate_before"]))]
+        else:
+            cards = [("介入前 每 30 天", f"{iv['before_per30']:.2f} 件"),
+                     ("介入後 每 30 天", f"{iv['after_per30']:.2f} 件"),
+                     ("介入後累計", f"{iv['after_n']} 件")]
+        for k, (lab, val) in enumerate(cards):
+            y = Inches(1.6) + k * Inches(1.25)
+            _rect(s, Inches(8.5), y, Inches(4.2), Inches(1.1))
+            _text(s, Inches(8.7), y + Inches(0.08), Inches(4), Inches(0.35), lab, size=12, color=MUTED)
+            _text(s, Inches(8.7), y + Inches(0.42), Inches(4), Inches(0.6), val, size=26, bold=True)
+        note = ("未提供調劑量分母，僅比較件數；在 config 的 volumes 填入每月調劑量即可改算每十萬次錯誤率。"
+                if iv["rate_before"] is None else "錯誤率＝件數 ÷ 當期調劑量 × 100,000。")
+        _text(s, Inches(8.5), Inches(5.45), Inches(4.2), Inches(1.4), note, size=11, color=MUTED)
+        _footer(s, foot)
+
     # 8 調劑者 -----------------------------------------------------------------
     if show_staff and len(r.by_staff):
         s = _header(prs, "調劑者分布", "用於個別輔導與排班參考，非懲處依據")
@@ -435,6 +518,10 @@ def _pdca_text(r: MonthReport, cfg: dict) -> dict:
     uncat = int(r.by_cause.get(cfg["uncategorized_label"], 0))
     if uncat:
         act.append(f"• 提醒登錄完整：{uncat} 件未填疏失原因")
+    if len(r.candidates_12m) and not r.interventions:
+        act.append(f"• 介入標的建議：{r.candidates_12m.iloc[0]['配對']}（近 12 月 {r.candidates_12m.iloc[0]['次數']} 次）")
+    for iv in r.interventions:
+        act.append(f"• 追蹤介入「{iv['name']}」：介入後 {iv['after_n']} 件")
     act = act or ["• 維持現行措施，下月持續監測"]
     return {"P": ("問題與目標", plan), "D": ("執行對策", do), "C": ("成效確認", chk or ["（資料不足）"]),
             "A": ("標準化與追蹤", act)}

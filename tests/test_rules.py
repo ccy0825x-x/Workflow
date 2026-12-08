@@ -116,3 +116,57 @@ def test_normalize_sheet_strips_headers():
     df = pd.DataFrame([["2026/10/1 下午 5:21:26"] + ["x"] * 10], columns=[c + " " for c in COLS])
     out = normalize_sheet(df, "t")
     assert list(out.columns[:11]) == COLS
+
+
+# --------------------------------------------------------------- insights（亞東海報對照的分析面向）
+from pdca import insights as ins  # noqa: E402
+
+
+def test_weekday_and_hour():
+    df = frame([row("2026-11-02 15:30"), row("2026-11-02 16:10"), row("2026-11-03 10:00")])  # 一、一、二
+    d = apply_rules(df, CFG)
+    wd = ins.weekday_counts(d)
+    assert wd["星期一"] == 2 and wd["星期二"] == 1 and wd.sum() == 3
+    assert ins.hour_band_counts(d)["15–17"] == 2
+    assert ins.weekday_hour_matrix(d).loc["15–17", "一"] == 2
+
+
+def test_lasa_ranking_bidirectional():
+    rows = [row("2026-10-01", code="B01藥名錯誤", ok="Kascoal", bad="Famotidine"),
+            row("2026-10-02", code="B01藥名錯誤", ok="Famotidine", bad="Kascoal"),
+            row("2026-10-03", code="B05劑型錯誤", ok="Xanax XR 28#", bad="Xanax 28#")]
+    r = ins.lasa_ranking(apply_rules(frame(rows), CFG), CFG)
+    top = r.iloc[0]
+    assert top["次數"] == 2 and top["雙向"] == "是"
+
+
+def test_drug_lookup_ignores_quantity_only_errors():
+    rows = [row("2026-10-01", code="B06數量不符", ok="Stilnox 10mg 28#", bad="Stilnox 10mg 14#"),
+            row("2026-10-02", code="B04含量錯誤", ok="Stilnox CR 6.25mg 28#", bad="Stilnox 10mg 28#")]
+    hit, partners = ins.drug_lookup(apply_rules(frame(rows), CFG), "stilnox")
+    assert len(hit) == 2 and len(partners) == 2          # 只有 6.25↔10 這一組，兩個方向各一
+    assert set(partners["方向"]) == {"應給此藥→給成", "應給→誤給成此藥"}
+
+
+def test_intervention_effect_counts_and_rate():
+    rows = [row(f"2026-0{m}-10", code="B04含量錯誤", ok="Stilnox CR 6.25 28#", bad="Stilnox 10 28#")
+            for m in (5, 6, 7)]
+    rows += [row("2026-09-10", code="B04含量錯誤", ok="Stilnox 10 28#", bad="Stilnox CR 6.25 28#")]
+    h = apply_rules(frame(rows), CFG)
+    iv = {"pair": ["Stilnox CR 6.25", "Stilnox 10"], "date": "2026-08-01", "baseline_months": 3}
+    res = ins.intervention_effect(h, iv, pd.Timestamp("2026-10-01"),
+                                  volumes={f"2026-0{m}": 100000 for m in range(5, 10)})
+    assert res["before_n"] == 3 and res["after_n"] == 1
+    assert res["rate_before"] == pytest.approx(1.0) and res["rate_after"] == pytest.approx(0.5)
+
+
+def test_intervention_slide_rendered(tmp_path):
+    from pptx import Presentation
+    from pdca.deck import build_deck
+    cfg = dict(CFG, interventions=[{"name": "T", "pair": ["Stilnox CR 6.25", "Stilnox 10"],
+                                    "date": "2026-10-15"}])
+    rows = [row("2026-10-20", code="B04含量錯誤", ok="Stilnox CR 6.25", bad="Stilnox 10")]
+    rep = build_report(frame(rows), "2026-10", cfg)
+    out = build_deck(rep, cfg, str(tmp_path / "iv.pptx"))
+    titles = [sh.text_frame.text for s in Presentation(out).slides for sh in s.shapes if sh.has_text_frame]
+    assert any(t.startswith("介入成效：T") for t in titles)
